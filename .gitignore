@@ -1,0 +1,13 @@
+# Virtual environment
+venv/
+.venv/
+
+# Secrets & API keys
+.env
+
+# Local databases & caches
+chroma_db/
+bm25_index.pkl
+__pycache__/
+*.pyc
+.pytest_cache/
