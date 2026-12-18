@@ -2,6 +2,8 @@ import os
 import time
 from dotenv import load_dotenv
 from langfuse import get_client
+from google import genai
+from google.genai import types
 
 from src.retrieve import HybridRetriever
 from src.generate import (
@@ -9,8 +11,6 @@ from src.generate import (
     format_context,
     load_prompt_config,
 )
-from google import genai
-from google.genai import types
 
 load_dotenv()
 
@@ -30,11 +30,11 @@ def run_policyguard(
         input={"query": query},
         metadata={"prompt_version": cfg.get("version", "v1")},
     ) as root_span:
-        # 1. Trace Hybrid Retrieval + Reranking
+        # 1. Trace Hybrid Retrieval (and optional Reranking)
         with langfuse.start_as_current_observation(
             as_type="span",
             name="hybrid-retrieve-rerank",
-            input={"query": query, "top_n": top_n},
+            input={"query": query, "top_n": top_n, "use_reranker": retriever.use_reranker},
         ) as retrieve_span:
             passages = retriever.retrieve(query, top_n=top_n)
             retrieve_span.update(
@@ -45,8 +45,12 @@ def run_policyguard(
                 }
             )
 
-        # 2. Confidence / Refusal Gate
-        min_score = cfg.get("min_reranker_score", 0.25)
+        # 2. Confidence / Refusal Gate (scale threshold to match scorer)
+        min_score = (
+            cfg.get("min_reranker_score", 0.25)
+            if retriever.use_reranker
+            else cfg.get("min_rrf_score", 0.015)
+        )
         if not passages or passages[0]["score"] < min_score:
             result = ComplianceAnswer(
                 answer="Insufficient regulatory evidence to answer this question.",
@@ -55,7 +59,7 @@ def run_policyguard(
             )
             root_span.update(
                 output=result.model_dump(),
-                metadata={"refused": True, "reason": "low_reranker_score"},
+                metadata={"refused": True, "reason": "low_retrieval_score"},
             )
             return result
 
@@ -98,7 +102,7 @@ def run_policyguard(
 
 
 if __name__ == "__main__":
-    retriever = HybridRetriever(use_reranker=True)
+    retriever = HybridRetriever(use_reranker=False)
 
     q1 = "What are the obligations of a Relevant Person regarding record keeping?"
     print(f"\nQ1: {q1}")
