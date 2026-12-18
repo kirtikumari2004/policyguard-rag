@@ -21,8 +21,11 @@ jobs:
       - name: Install lightweight test dependencies
         run: pip install pytest pydantic pyyaml
 
+      - name: Install lightweight test dependencies
+        run: pip install pytest pydantic pyyaml python-dotenv google-genai
+
       - name: Syntax check all Python modules
         run: python -m compileall src evals app.py tests
 
       - name: Run unit tests
-        run: pytest -v
+        run: python -m pytest -v
