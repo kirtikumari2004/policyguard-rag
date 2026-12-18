@@ -18,5 +18,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install lightweight test dependencies
+        run: pip install pytest pydantic pyyaml
+
       - name: Syntax check all Python modules
-        run: python -m compileall src evals app.py
+        run: python -m compileall src evals app.py tests
+
+      - name: Run unit tests
+        run: pytest -v
