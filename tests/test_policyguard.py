@@ -1,5 +1,11 @@
+import sys
+from unittest.mock import MagicMock
 import pytest
 from pydantic import ValidationError
+
+# Stub heavy retrieval module so CI tests don't need ChromaDB / HuggingFace
+sys.modules.setdefault("src.retrieve", MagicMock())
+
 from src.generate import Citation, ComplianceAnswer
 
 
