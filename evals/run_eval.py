@@ -1,11 +1,12 @@
 import json
+import math
 import time
 from pathlib import Path
 from src.retrieve import HybridRetriever
 
 TEST_PATH = Path("data/obliQA_test.json")
-INDEXED_DOCS = {1, 2, 3}
-MAX_QUESTIONS = 30  # Fast local benchmark; raise to 60+ anytime
+INDEXED_DOCS = set(range(1, 16))  # Docs 1-15
+MAX_QUESTIONS = 100
 
 
 def load_filtered_eval_set(limit: int = MAX_QUESTIONS) -> list[dict]:
@@ -17,7 +18,7 @@ def load_filtered_eval_set(limit: int = MAX_QUESTIONS) -> list[dict]:
         passages = item.get("Passages", [])
         if not passages:
             continue
-        # Keep questions where all gold passages belong to our indexed Docs 1, 2, 3
+        # Keep questions where all gold passages belong to our indexed Docs 1-15
         if all(int(p["DocumentID"]) in INDEXED_DOCS for p in passages):
             gold_keys = {
                 f"{int(p['DocumentID'])}:{str(p['PassageID'])}" for p in passages
@@ -28,15 +29,28 @@ def load_filtered_eval_set(limit: int = MAX_QUESTIONS) -> list[dict]:
     return eval_items
 
 
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    sorted_vals = sorted(values)
+    k = (len(sorted_vals) - 1) * (p / 100.0)
+    f = math.floor(k)
+    c = math.ceil(k)
+    if f == c:
+        return sorted_vals[int(k)]
+    return sorted_vals[f] * (c - k) + sorted_vals[c] * (k - f)
+
+
 def evaluate_method(
     name: str,
     eval_items: list[dict],
     retrieve_fn,
     top_n: int = 5,
-) -> dict:
+) -> tuple[dict, list[dict]]:
     recalls = []
     mrrs = []
     latencies_ms = []
+    failures = []
 
     for item in eval_items:
         t0 = time.perf_counter()
@@ -48,7 +62,8 @@ def evaluate_method(
 
         # Recall@5: fraction of gold passages found in top 5
         found = len(gold.intersection(retrieved_keys))
-        recalls.append(found / len(gold))
+        recall = found / len(gold)
+        recalls.append(recall)
 
         # MRR: reciprocal rank of the first relevant passage
         rr = 0.0
@@ -58,17 +73,32 @@ def evaluate_method(
                 break
         mrrs.append(rr)
 
-    return {
+        if recall < 1.0:
+            failures.append(
+                {
+                    "question": item["question"],
+                    "recall": recall,
+                    "gold": sorted(gold),
+                    "retrieved": retrieved_keys,
+                }
+            )
+
+    summary = {
         "method": name,
         "recall_at_5": sum(recalls) / len(recalls),
         "mrr": sum(mrrs) / len(mrrs),
-        "avg_latency_ms": sum(latencies_ms) / len(latencies_ms),
+        "p50_ms": percentile(latencies_ms, 50),
+        "p95_ms": percentile(latencies_ms, 95),
     }
+    return summary, failures
 
 
 if __name__ == "__main__":
     eval_items = load_filtered_eval_set()
-    print(f"Loaded {len(eval_items)} ground-truth questions for Docs {sorted(INDEXED_DOCS)}.\n")
+    print(
+        f"Loaded {len(eval_items)} ground-truth questions "
+        f"for Docs {min(INDEXED_DOCS)}-{max(INDEXED_DOCS)}.\n"
+    )
 
     retriever = HybridRetriever(use_reranker=True)
 
@@ -92,15 +122,22 @@ if __name__ == "__main__":
     def hybrid_with_rerank(query: str, top_n: int) -> list[dict]:
         return retriever.retrieve(query, top_k_candidates=20, top_n=top_n)
 
-    results = [
-        evaluate_method("Vector Only (ChromaDB)", eval_items, vector_only),
-        evaluate_method("Hybrid (BM25 + Vector + RRF)", eval_items, hybrid_no_rerank),
-        evaluate_method("Hybrid + Cross-Encoder Reranker", eval_items, hybrid_with_rerank),
-    ]
+    r1, _ = evaluate_method("Vector Only (ChromaDB)", eval_items, vector_only)
+    r2, _ = evaluate_method("Hybrid (BM25 + Vector + RRF)", eval_items, hybrid_no_rerank)
+    r3, r3_failures = evaluate_method(
+        "Hybrid + Cross-Encoder Reranker", eval_items, hybrid_with_rerank
+    )
 
-    print("| Retrieval Method | Recall@5 | MRR | Avg Latency (ms) |")
-    print("| :--- | :---: | :---: | :---: |")
-    for r in results:
+    print("| Retrieval Method | Recall@5 | MRR | p50 (ms) | p95 (ms) |")
+    print("| :--- | :---: | :---: | :---: | :---: |")
+    for r in (r1, r2, r3):
         print(
-            f"| {r['method']} | {r['recall_at_5']:.3f} | {r['mrr']:.3f} | {r['avg_latency_ms']:.1f} |"
+            f"| {r['method']} | {r['recall_at_5']:.3f} | {r['mrr']:.3f} | "
+            f"{r['p50_ms']:.1f} | {r['p95_ms']:.1f} |"
         )
+
+    print(f"\n### Top 5 Failed Queries (Hybrid + Reranker) — {len(r3_failures)}/{len(eval_items)} imperfect")
+    for idx, f in enumerate(r3_failures[:5], start=1):
+        print(f"\n{idx}. [Recall={f['recall']:.2f}] {f['question']}")
+        print(f"   Gold:      {f['gold']}")
+        print(f"   Retrieved: {f['retrieved']}")
