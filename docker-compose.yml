@@ -1,0 +1,27 @@
+services:
+  api:
+    build: .
+    container_name: policyguard-api
+    command: uvicorn src.api:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./chroma_db:/app/chroma_db
+      - ./bm25_index.pkl:/app/bm25_index.pkl
+    restart: unless-stopped
+
+  ui:
+    build: .
+    container_name: policyguard-ui
+    command: streamlit run app.py --server.address 0.0.0.0 --server.port 8501
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    environment:
+      - API_URL=http://api:8000
+    depends_on:
+      - api
+    restart: unless-stopped

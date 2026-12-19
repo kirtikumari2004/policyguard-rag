@@ -1,143 +1,228 @@
 import json
 import math
+import os
 import time
 from pathlib import Path
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+
 from src.retrieve import HybridRetriever
+from src.generate import (
+    ComplianceAnswer,
+    format_context,
+    load_prompt_config,
+    verify_citations,
+)
+
+load_dotenv()
 
 TEST_PATH = Path("data/obliQA_test.json")
 INDEXED_DOCS = set(range(1, 16))  # Docs 1-15
-MAX_QUESTIONS = 100
+IN_SCOPE_LIMIT = 20  # Keep small to avoid Gemini rate limits; raise anytime
+USE_RERANKER = False  # False uses fast RRF (~67 ms); True uses MiniLM (~1.5 s)
+REQUEST_DELAY_SEC = 4.5  # Stays under 15 RPM free-tier limit
+
+OUT_OF_SCOPE_QUERIES = [
+    "What are the current interest rates on personal auto loans?",
+    "How do I file my federal income tax return in the United States?",
+    "What is the speed limit on interstate highways in Texas?",
+    "What are the symptoms and treatment for seasonal influenza?",
+    "How do I renew a tourist passport at the Indian embassy?",
+    "What is the penalty for jaywalking in London?",
+    "Can you give me a recipe for chocolate chip cookies?",
+    "What are the SEC Form 10-K filing deadlines for US public companies?",
+    "How do I fix a leaky kitchen faucet?",
+    "What is the offside rule in FIFA World Cup football?",
+    "Which laptop is best for video editing under $1000?",
+    "What are the divorce alimony laws in California?",
+    "How much protein should a runner eat after a marathon?",
+    "What is the capital of Australia?",
+    "How do I calculate compound interest on a home mortgage?",
+    "What are the GDPR cookie consent banner rules in the European Union?",
+    "How do I train a golden retriever puppy to sit?",
+    "What is the baggage weight allowance for economy flights on Emirates?",
+    "How do I center a div vertically using CSS Flexbox?",
+    "What are the minimum wage laws in Ontario, Canada?",
+]
 
 
-def load_filtered_eval_set(limit: int = MAX_QUESTIONS) -> list[dict]:
+def load_in_scope_questions(limit: int = IN_SCOPE_LIMIT) -> list[dict]:
     with open(TEST_PATH, "r", encoding="utf-8") as f:
         raw = json.load(f)
 
-    eval_items = []
+    items = []
     for item in raw:
         passages = item.get("Passages", [])
         if not passages:
             continue
-        # Keep questions where all gold passages belong to our indexed Docs 1-15
         if all(int(p["DocumentID"]) in INDEXED_DOCS for p in passages):
-            gold_keys = {
-                f"{int(p['DocumentID'])}:{str(p['PassageID'])}" for p in passages
-            }
-            eval_items.append({"question": item["Question"], "gold": gold_keys})
-            if len(eval_items) >= limit:
+            items.append({"question": item["Question"]})
+            if len(items) >= limit:
                 break
-    return eval_items
+    return items
 
 
 def percentile(values: list[float], p: float) -> float:
     if not values:
         return 0.0
-    sorted_vals = sorted(values)
-    k = (len(sorted_vals) - 1) * (p / 100.0)
-    f = math.floor(k)
-    c = math.ceil(k)
+    s = sorted(values)
+    k = (len(s) - 1) * (p / 100.0)
+    f, c = math.floor(k), math.ceil(k)
     if f == c:
-        return sorted_vals[int(k)]
-    return sorted_vals[f] * (c - k) + sorted_vals[c] * (k - f)
+        return s[int(k)]
+    return s[f] * (c - k) + s[c] * (k - f)
 
 
-def evaluate_method(
-    name: str,
-    eval_items: list[dict],
-    retrieve_fn,
+def run_single(
+    query: str,
+    retriever: HybridRetriever,
+    client: genai.Client,
+    cfg: dict,
+    min_score: float,
     top_n: int = 5,
-) -> tuple[dict, list[dict]]:
-    recalls = []
-    mrrs = []
-    latencies_ms = []
-    failures = []
+) -> dict:
+    t0 = time.perf_counter()
+    passages = retriever.retrieve(query, top_n=top_n)
 
-    for item in eval_items:
-        t0 = time.perf_counter()
-        hits = retrieve_fn(item["question"], top_n)
-        latencies_ms.append((time.perf_counter() - t0) * 1000)
+    # 1. Confidence refusal gate
+    if not passages or passages[0]["score"] < min_score:
+        return {
+            "query": query,
+            "gated_refusal": True,
+            "insufficient_evidence": True,
+            "schema_valid": True,
+            "all_citations_verified": True,
+            "warnings": [],
+            "latency_ms": (time.perf_counter() - t0) * 1000,
+        }
 
-        retrieved_keys = [f"{h['document_id']}:{h['passage_id']}" for h in hits]
-        gold = item["gold"]
+    # 2. LLM generation with Pydantic schema
+    context = format_context(passages)
+    user_content = f"Regulatory Passages:\n{context}\n\nQuestion: {query}"
 
-        # Recall@5: fraction of gold passages found in top 5
-        found = len(gold.intersection(retrieved_keys))
-        recall = found / len(gold)
-        recalls.append(recall)
-
-        # MRR: reciprocal rank of the first relevant passage
-        rr = 0.0
-        for rank, key in enumerate(retrieved_keys, start=1):
-            if key in gold:
-                rr = 1.0 / rank
-                break
-        mrrs.append(rr)
-
-        if recall < 1.0:
-            failures.append(
-                {
-                    "question": item["question"],
-                    "recall": recall,
-                    "gold": sorted(gold),
-                    "retrieved": retrieved_keys,
-                }
+    response = None
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model=cfg["model"],
+                contents=user_content,
+                config=types.GenerateContentConfig(
+                    system_instruction=cfg["system_instruction"],
+                    response_mime_type="application/json",
+                    response_schema=ComplianceAnswer,
+                    temperature=0.0,
+                ),
             )
+            break
+        except Exception as e:
+            err = str(e)
+            if ("429" in err or "503" in err) and attempt < 2:
+                wait = 30 if "429" in err else 2 ** (attempt + 1)
+                print(f"    [Retry {attempt + 1}] {wait}s wait...")
+                time.sleep(wait)
+                continue
+            raise
 
-    summary = {
-        "method": name,
-        "recall_at_5": sum(recalls) / len(recalls),
-        "mrr": sum(mrrs) / len(mrrs),
-        "p50_ms": percentile(latencies_ms, 50),
-        "p95_ms": percentile(latencies_ms, 95),
+    latency_ms = (time.perf_counter() - t0) * 1000
+    parsed = getattr(response, "parsed", None)
+    if not isinstance(parsed, ComplianceAnswer):
+        return {
+            "query": query,
+            "gated_refusal": False,
+            "insufficient_evidence": True,
+            "schema_valid": False,
+            "all_citations_verified": False,
+            "warnings": ["Failed Pydantic ComplianceAnswer validation"],
+            "latency_ms": latency_ms,
+        }
+
+    verified_answer, warnings = verify_citations(parsed, passages)
+    return {
+        "query": query,
+        "gated_refusal": False,
+        "insufficient_evidence": verified_answer.insufficient_evidence,
+        "schema_valid": True,
+        "all_citations_verified": len(warnings) == 0,
+        "warnings": warnings,
+        "latency_ms": latency_ms,
     }
-    return summary, failures
 
 
 if __name__ == "__main__":
-    eval_items = load_filtered_eval_set()
-    print(
-        f"Loaded {len(eval_items)} ground-truth questions "
-        f"for Docs {min(INDEXED_DOCS)}-{max(INDEXED_DOCS)}.\n"
+    cfg = load_prompt_config()
+    retriever = HybridRetriever(use_reranker=USE_RERANKER)
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    min_score = (
+        cfg.get("min_reranker_score", 0.25)
+        if USE_RERANKER
+        else cfg.get("min_rrf_score", 0.015)
     )
 
-    retriever = HybridRetriever(use_reranker=True)
-
-    # 1. Vector-only baseline
-    def vector_only(query: str, top_n: int) -> list[dict]:
-        ids = retriever.vector_search(query, top_k=top_n)
-        return [retriever.passage_by_id[i] for i in ids if i in retriever.passage_by_id]
-
-    # 2. Hybrid (BM25 + Vector + RRF) without reranker
-    def hybrid_no_rerank(query: str, top_n: int) -> list[dict]:
-        vec_ids = retriever.vector_search(query, top_k=20)
-        bm25_ids = retriever.bm25_search(query, top_k=20)
-        fused = retriever.reciprocal_rank_fusion([vec_ids, bm25_ids])
-        return [
-            retriever.passage_by_id[doc_id]
-            for doc_id, _ in fused[:top_n]
-            if doc_id in retriever.passage_by_id
-        ]
-
-    # 3. Full Pipeline (Hybrid + Cross-Encoder Reranker)
-    def hybrid_with_rerank(query: str, top_n: int) -> list[dict]:
-        return retriever.retrieve(query, top_k_candidates=20, top_n=top_n)
-
-    r1, _ = evaluate_method("Vector Only (ChromaDB)", eval_items, vector_only)
-    r2, _ = evaluate_method("Hybrid (BM25 + Vector + RRF)", eval_items, hybrid_no_rerank)
-    r3, r3_failures = evaluate_method(
-        "Hybrid + Cross-Encoder Reranker", eval_items, hybrid_with_rerank
-    )
-
-    print("| Retrieval Method | Recall@5 | MRR | p50 (ms) | p95 (ms) |")
-    print("| :--- | :---: | :---: | :---: | :---: |")
-    for r in (r1, r2, r3):
+    in_scope = load_in_scope_questions()
+    print(f"Running In-Scope Eval ({len(in_scope)} ObliQA queries, Docs 1-15)...")
+    in_results = []
+    for i, item in enumerate(in_scope, start=1):
+        res = run_single(item["question"], retriever, client, cfg, min_score)
+        in_results.append(res)
+        if not res["gated_refusal"]:
+            time.sleep(REQUEST_DELAY_SEC)
         print(
-            f"| {r['method']} | {r['recall_at_5']:.3f} | {r['mrr']:.3f} | "
-            f"{r['p50_ms']:.1f} | {r['p95_ms']:.1f} |"
+            f"  [{i}/{len(in_scope)}] "
+            f"refused={res['insufficient_evidence']} | "
+            f"schema={res['schema_valid']} | "
+            f"verified={res['all_citations_verified']}"
         )
 
-    print(f"\n### Top 5 Failed Queries (Hybrid + Reranker) — {len(r3_failures)}/{len(eval_items)} imperfect")
-    for idx, f in enumerate(r3_failures[:5], start=1):
-        print(f"\n{idx}. [Recall={f['recall']:.2f}] {f['question']}")
-        print(f"   Gold:      {f['gold']}")
-        print(f"   Retrieved: {f['retrieved']}")
+    print(f"\nRunning Out-of-Scope Refusal Eval ({len(OUT_OF_SCOPE_QUERIES)} queries)...")
+    oos_results = []
+    for i, q in enumerate(OUT_OF_SCOPE_QUERIES, start=1):
+        res = run_single(q, retriever, client, cfg, min_score)
+        oos_results.append(res)
+        if not res["gated_refusal"]:
+            time.sleep(REQUEST_DELAY_SEC)
+        print(
+            f"  [{i}/{len(OUT_OF_SCOPE_QUERIES)}] "
+            f"refused={res['insufficient_evidence']} (gated={res['gated_refusal']})"
+        )
+
+    # Metrics
+    llm_calls = [r for r in in_results + oos_results if not r["gated_refusal"]]
+    schema_rate = (
+        sum(r["schema_valid"] for r in llm_calls) / len(llm_calls)
+        if llm_calls
+        else 1.0
+    )
+    grounded = [r for r in in_results if not r["insufficient_evidence"]]
+    citation_pass_rate = (
+        sum(r["all_citations_verified"] for r in grounded) / len(grounded)
+        if grounded
+        else 0.0
+    )
+    oos_refusal_rate = sum(r["insufficient_evidence"] for r in oos_results) / len(
+        oos_results
+    )
+    latencies = [r["latency_ms"] for r in llm_calls]
+
+    print("\n| Metric | Value |")
+    print("| :--- | :---: |")
+    print(f"| In-Scope Queries Evaluated | {len(in_results)} |")
+    print(f"| Grounded Answers Returned | {len(grounded)} / {len(in_results)} |")
+    print(f"| Structured Schema Validity (First Try) | {schema_rate * 100:.1f}% |")
+    print(f"| Citation Verification Pass Rate (Zero Drops) | {citation_pass_rate * 100:.1f}% |")
+    print(f"| Out-of-Scope Refusal Rate ({len(oos_results)} queries) | {oos_refusal_rate * 100:.1f}% |")
+    print(f"| End-to-End p50 / p95 Latency (LLM calls) | {percentile(latencies, 50):.0f} / {percentile(latencies, 95):.0f} ms |")
+
+    missed_refusals = [r for r in oos_results if not r["insufficient_evidence"]]
+    if missed_refusals:
+        print(f"\n### Missed Out-of-Scope Refusals ({len(missed_refusals)})")
+        for r in missed_refusals:
+            print(f"- {r['query']}")
+
+    warned = [r for r in in_results if r["warnings"]]
+    if warned:
+        print(f"\n### In-Scope Citation Warnings ({len(warned)})")
+        for r in warned[:5]:
+            print(f"- {r['query']}")
+            for w in r["warnings"]:
+                print(f"  - {w}")

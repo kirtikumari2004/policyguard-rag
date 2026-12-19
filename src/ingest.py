@@ -1,5 +1,7 @@
+import argparse
 import json
 import pickle
+import re
 from pathlib import Path
 import chromadb
 from chromadb.utils import embedding_functions
@@ -9,6 +11,20 @@ DOCS_DIR = Path("data/obliqa_docs")
 CHROMA_DIR = "chroma_db"
 BM25_PATH = Path("bm25_index.pkl")
 COLLECTION_NAME = "policyguard_docs"
+
+STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has",
+    "have", "in", "is", "it", "its", "of", "on", "or", "that", "the", "to",
+    "was", "were", "will", "with", "this", "these", "those", "any", "such",
+    "may", "must", "shall", "should", "can", "could", "would", "what", "when",
+    "where", "which", "who", "how", "does", "do", "did", "if", "into", "than",
+    "then", "their", "there", "they", "under", "within", "without", "all",
+}
+
+
+def tokenize(text: str) -> list[str]:
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    return [t for t in tokens if t not in STOPWORDS and len(t) > 1]
 
 
 def load_passages(docs_dir: Path) -> tuple[list[dict], int, int]:
@@ -24,7 +40,6 @@ def load_passages(docs_dir: Path) -> tuple[list[dict], int, int]:
         with open(fp, "r", encoding="utf-8") as f:
             data = json.load(f)
 
-        # Handle both a list of passage dicts and a single dict wrapper
         items = data if isinstance(data, list) else data.get("Passages", [])
         for idx, item in enumerate(items):
             text = (item.get("Passage") or "").strip()
@@ -33,7 +48,6 @@ def load_passages(docs_dir: Path) -> tuple[list[dict], int, int]:
 
             doc_id = int(item.get("DocumentID", 0))
             passage_id = str(item.get("PassageID", ""))
-            # Globally unique ID prevents collisions across documents
             unique_id = f"doc{doc_id}_{passage_id}_{idx}"
             if unique_id in seen_ids:
                 unique_id = f"{unique_id}_{len(seen_ids)}"
@@ -55,13 +69,10 @@ def load_passages(docs_dir: Path) -> tuple[list[dict], int, int]:
 def build_chroma(passages: list[dict]) -> None:
     print(f"Building ChromaDB index in ./{CHROMA_DIR} ...")
     client = chromadb.PersistentClient(path=CHROMA_DIR)
-
-    # Local free embedding model (downloads once, then cached locally)
     embed_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
         model_name="BAAI/bge-small-en-v1.5"
     )
 
-    # Reset collection so re-running ingest.py never duplicates passages
     try:
         client.delete_collection(COLLECTION_NAME)
     except Exception:
@@ -73,7 +84,6 @@ def build_chroma(passages: list[dict]) -> None:
         metadata={"hnsw:space": "cosine"},
     )
 
-    # Insert in batches of 100
     batch_size = 100
     for i in range(0, len(passages), batch_size):
         batch = passages[i : i + batch_size]
@@ -81,10 +91,7 @@ def build_chroma(passages: list[dict]) -> None:
             ids=[p["id"] for p in batch],
             documents=[p["text"] for p in batch],
             metadatas=[
-                {
-                    "document_id": p["document_id"],
-                    "passage_id": p["passage_id"],
-                }
+                {"document_id": p["document_id"], "passage_id": p["passage_id"]}
                 for p in batch
             ],
         )
@@ -96,7 +103,7 @@ def build_chroma(passages: list[dict]) -> None:
 
 def build_bm25(passages: list[dict]) -> None:
     print(f"Building BM25 index -> {BM25_PATH} ...")
-    tokenized_corpus = [p["text"].lower().split() for p in passages]
+    tokenized_corpus = [tokenize(p["text"]) for p in passages]
     bm25 = BM25Okapi(tokenized_corpus)
     with open(BM25_PATH, "wb") as f:
         pickle.dump({"bm25": bm25, "passages": passages}, f)
@@ -104,11 +111,16 @@ def build_bm25(passages: list[dict]) -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bm25-only", action="store_true", help="Skip ChromaDB rebuild")
+    args = parser.parse_args()
+
     all_passages, num_docs, num_words = load_passages(DOCS_DIR)
     print(
         f"Loaded {len(all_passages)} non-empty passages across "
         f"{num_docs} documents ({num_words:,} words) from {DOCS_DIR}."
     )
-    build_chroma(all_passages)
+    if not args.bm25_only:
+        build_chroma(all_passages)
     build_bm25(all_passages)
     print("Ingestion complete!")
