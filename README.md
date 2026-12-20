@@ -47,7 +47,7 @@ Evaluated with `evals/run_eval.py` (`USE_RERANKER = False`) against **20 in-scop
 
 ## Architecture
 
-## Architecture
+
 
 ```mermaid
 flowchart LR

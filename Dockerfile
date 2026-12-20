@@ -11,12 +11,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy source code, prompts, and prebuilt local indices if present
+# Copy source code, prompts, backend, and Streamlit UI
 COPY src/ ./src/
 COPY prompts/ ./prompts/
-COPY app.py ./
+COPY app.py ui.py ./
 
 EXPOSE 8000 8501
 
 # Default command (overridden per service in docker-compose.yml)
-CMD ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
