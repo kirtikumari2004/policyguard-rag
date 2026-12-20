@@ -16,7 +16,10 @@ COPY src/ ./src/
 COPY prompts/ ./prompts/
 COPY app.py ui.py ./
 
-EXPOSE 8000 8501
+# EXPOSE 8000 8501
 
-# Default command (overridden per service in docker-compose.yml)
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+# # Default command (overridden per service in docker-compose.yml)
+# CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+EXPOSE 7860
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7860"]
