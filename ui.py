@@ -1,11 +1,24 @@
 import os
-import requests
 import streamlit as st
 
-BASE_API_URL = os.getenv("API_URL", "http://127.0.0.1:8000").rstrip("/")
-API_URL = BASE_API_URL if BASE_API_URL.endswith("/query") else f"{BASE_API_URL}/query"
-
 st.set_page_config(page_title="PolicyGuard RAG", page_icon="🛡️", layout="centered")
+
+# Pull GEMINI_API_KEY (and optional Langfuse keys) from Streamlit Secrets when deployed
+for key in ("GEMINI_API_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
+    if key not in os.environ and key in st.secrets:
+        os.environ[key] = st.secrets[key]
+
+
+@st.cache_resource(show_spinner="Loading ADGM index and embedding model...")
+def load_retriever():
+    from src.retrieve import HybridRetriever
+    return HybridRetriever(use_reranker=False)
+
+
+retriever = load_retriever()
+
+from src.pipeline import run_policyguard
+
 st.title("🛡️ PolicyGuard RAG")
 st.caption("Citation-enforced ADGM regulatory compliance assistant (ObliQA, Docs 1–15)")
 
@@ -19,7 +32,7 @@ col1, col2, col3 = st.columns(3)
 with col1:
     if st.button("📋 Record Keeping", use_container_width=True):
         st.session_state.query_text = (
-            "What are the obligations of an relevant  Person regarding record keeping?"
+            "What are the obligations of a Relevant Person regarding record keeping?"
         )
 with col2:
     if st.button("🧾 CDD Copies", use_container_width=True):
@@ -63,21 +76,10 @@ if st.button("Ask PolicyGuard", type="primary"):
     else:
         with st.spinner("Searching 7,969 ADGM passages and verifying verbatim citations..."):
             try:
-                resp = requests.post(
-                    API_URL,
-                    json={"query": cleaned, "top_n": top_n},
-                    timeout=60,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-            except requests.exceptions.ConnectionError:
-                st.error(
-                    f"Backend unavailable at `{API_URL}`. "
-                    "Start FastAPI with: `uvicorn app:app --host 127.0.0.1 --port 8000 --reload`"
-                )
-                st.stop()
+                result = run_policyguard(cleaned, retriever=retriever, top_n=top_n)
+                data = result.model_dump() if hasattr(result, "model_dump") else dict(result)
             except Exception as exc:
-                st.error(f"API error: {exc}")
+                st.error(f"Pipeline error: {exc}")
                 st.stop()
 
         insufficient = data.get("insufficient_evidence", False)
