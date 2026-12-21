@@ -116,3 +116,9 @@ if st.button("Ask PolicyGuard", type="primary"):
             with st.expander(f"⚠️ Verification Warnings ({len(warnings)})"):
                 for w in warnings:
                     st.markdown(f"- {w}")
+
+st.divider()
+st.caption(
+    "Built with Hybrid BM25 + ChromaDB • Gemini • Citation Verification • "
+    "[View Code on GitHub](https://github.com/kirtikumari2004/policyguard-rag)"
+)
