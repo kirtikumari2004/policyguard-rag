@@ -5,7 +5,7 @@
 
 ### Refusal Gate (Out-of-Scope Query)
 ![Refusal Gate](assets/ui_refusal.png)
-## Evaluation & Failure Analysis
+<!-- ## Evaluation & Failure Analysis -->
 
 
 ## Evaluation & Failure Analysis
