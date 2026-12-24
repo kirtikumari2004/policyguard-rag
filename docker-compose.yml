@@ -8,8 +8,8 @@ services:
     env_file:
       - .env
     volumes:
-      - ./chroma_db:/app/chroma_db
-      - ./bm25_index.pkl:/app/bm25_index.pkl
+      - ./chroma_db:/app/chroma_db:ro
+      - ./bm25_index.pkl:/app/bm25_index.pkl:ro
     restart: unless-stopped
 
   ui:
@@ -20,6 +20,9 @@ services:
       - "8501:8501"
     env_file:
       - .env
+    volumes:
+      - ./chroma_db:/app/chroma_db:ro
+      - ./bm25_index.pkl:/app/bm25_index.pkl:ro
     environment:
       - API_URL=http://api:8000
     depends_on:

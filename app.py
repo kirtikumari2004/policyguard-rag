@@ -10,13 +10,13 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Load indexes once at startup (defaulting to fast Hybrid RRF from our benchmark)
-retriever = HybridRetriever(use_reranker=False)
+# Load indexes and cross-encoder reranker once at startup for calibrated refusal gating
+retriever = HybridRetriever(use_reranker=True)
 
 
 class QueryRequest(BaseModel):
     query: str
-    top_n: int = 5
+    top_n: int = 8
 
 
 @app.get("/health")

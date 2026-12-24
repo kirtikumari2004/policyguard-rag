@@ -9,10 +9,10 @@ for key in ("GEMINI_API_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LAN
         os.environ[key] = st.secrets[key]
 
 
-@st.cache_resource(show_spinner="Loading ADGM index and embedding model...")
+@st.cache_resource(show_spinner="Loading ADGM index, embedding model, and reranker...")
 def load_retriever():
     from src.retrieve import HybridRetriever
-    return HybridRetriever(use_reranker=False)
+    return HybridRetriever(use_reranker=True)
 
 
 retriever = load_retriever()

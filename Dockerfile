@@ -11,15 +11,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy source code, prompts, backend, and Streamlit UI
+# Copy source code, prompts, backend, Streamlit UI, and search indexes
 COPY src/ ./src/
 COPY prompts/ ./prompts/
 COPY app.py ui.py ./
-
-# EXPOSE 8000 8501
-
-# # Default command (overridden per service in docker-compose.yml)
-# CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+COPY chroma_db/ ./chroma_db/
+COPY bm25_index.pkl ./bm25_index.pkl
 
 EXPOSE 7860
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7860"]
