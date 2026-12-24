@@ -10,6 +10,7 @@ from src.generate import (
     ComplianceAnswer,
     format_context,
     load_prompt_config,
+    verify_citations,
 )
 
 load_dotenv()
@@ -94,11 +95,35 @@ def run_policyguard(
                     else:
                         raise
 
-            result = response.parsed
-            gen_span.update(output=result.model_dump())
+            raw_result = response.parsed
+            gen_span.update(output=raw_result.model_dump())
 
-        root_span.update(output=result.model_dump(), metadata={"refused": False})
-        return result
+        # 4. Deterministic Citation Verification
+        with langfuse.start_as_current_observation(
+            as_type="span",
+            name="citation-verification",
+            input={"num_raw_citations": len(raw_result.citations)},
+        ) as verify_span:
+            verified_result, warnings = verify_citations(raw_result, passages)
+            verify_span.update(
+                output={
+                    "num_verified_citations": len(verified_result.citations),
+                    "warnings": warnings,
+                    "insufficient_evidence": verified_result.insufficient_evidence,
+                }
+            )
+            for w in warnings:
+                print(f"[CITATION WARNING] {w}")
+
+        root_span.update(
+            output=verified_result.model_dump(),
+            metadata={
+                "refused": verified_result.insufficient_evidence,
+                "num_verified_citations": len(verified_result.citations),
+                "citation_warnings": len(warnings),
+            },
+        )
+        return verified_result
 
 
 if __name__ == "__main__":
