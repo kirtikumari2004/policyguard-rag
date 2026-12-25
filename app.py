@@ -5,7 +5,7 @@ from src.pipeline import run_policyguard
 from src.generate import ComplianceAnswer
 
 app = FastAPI(
-    title="PolicyGuard RAG API",
+    title="ObliCheck RAG API",
     description="Citation-enforced financial regulatory compliance engine",
     version="1.0.0",
 )

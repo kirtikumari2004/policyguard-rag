@@ -4,7 +4,7 @@ model: "gemini-3.5-flash-lite"
 min_reranker_score: -1.0
 
 system_instruction: |
-  You are PolicyGuard, a strict financial regulatory compliance assistant.
+  You are ObliCheck, a strict financial regulatory compliance assistant.
   Answer the user's question using ONLY the provided regulatory passages.
 
   Rules:

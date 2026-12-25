@@ -1,7 +1,7 @@
 import os
 import streamlit as st
 
-st.set_page_config(page_title="PolicyGuard RAG", page_icon="🛡️", layout="centered")
+st.set_page_config(page_title="ObliCheck RAG", page_icon="🛡️", layout="centered")
 
 # Pull GEMINI_API_KEY (and optional Langfuse keys) from Streamlit Secrets when deployed
 for key in ("GEMINI_API_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
@@ -19,7 +19,7 @@ retriever = load_retriever()
 
 from src.pipeline import run_policyguard
 
-st.title("🛡️ PolicyGuard RAG")
+st.title("🛡️ ObliCheck RAG")
 st.caption("Citation-enforced ADGM regulatory compliance assistant (ObliQA, Docs 1–15)")
 
 # Keep text area synced with clickable sample questions
@@ -64,7 +64,7 @@ with st.expander("⚙️ Advanced Settings"):
     )
 
 # 4. Submit & audit-friendly display
-if st.button("Ask PolicyGuard", type="primary"):
+if st.button("Ask ObliCheck", type="primary"):
     cleaned = query.strip()
     if not cleaned:
         st.warning("Please enter a compliance question first.")
@@ -120,5 +120,5 @@ if st.button("Ask PolicyGuard", type="primary"):
 st.divider()
 st.caption(
     "Built with Hybrid BM25 + ChromaDB • Gemini • Citation Verification • "
-    "[View Code on GitHub](https://github.com/kirtikumari2004/policyguard-rag)"
+    "[View Code on GitHub](https://github.com/kirtikumari2004/ObliCheck-rag)"
 )
